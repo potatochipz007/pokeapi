@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Simple PokeAPI Explorer</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root{
+      --bg:#f7f9fc; --card:#ffffff; --accent:#ef5350; --muted:#6b7280;
+      --glass: rgba(2,6,23,0.04);
+    }
+    *{box-sizing:border-box}
+    body{
+      margin:0; padding:18px; font-family:Inter,system-ui,Segoe UI,Roboto,Arial;
+      background:linear-gradient(180deg,#e9f0fb 0%, #f7f9fc 100%);
+      color:#0f172a;
+    }
+    .wrap{max-width:1000px;margin:0 auto}
+    header{display:flex;gap:12px;align-items:center;justify-content:space-between}
+    h1{margin:0;font-size:20px}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+    input[type="text"]{padding:10px;border-radius:8px;border:1px solid #e2e8f0;background:white;min-width:220px}
+    button{padding:10px 12px;border-radius:8px;border:none;background:var(--accent);color:white;font-weight:700;cursor:pointer}
+    .muted{color:var(--muted);font-size:13px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;margin-top:12px}
+    .card{background:var(--card);border-radius:10px;padding:10px;box-shadow:0 6px 18px rgba(2,6,23,0.06);display:flex;flex-direction:column;align-items:center}
+    .card img{width:96px;height:96px;object-fit:contain}
+    .card .name{font-weight:700;margin-top:8px;text-transform:capitalize}
+    .card .meta{font-size:13px;color:var(--muted);margin-top:4px}
+    .card button{margin-top:8px;background:#2563eb}
+    .pager{display:flex;gap:8px;align-items:center;margin-top:12px}
+    #details{margin-top:20px;background:var(--card);padding:14px;border-radius:10px;box-shadow:0 6px 18px rgba(2,6,23,0.06)}
+    .row{display:flex;gap:12px;align-items:center}
+    .chip{padding:6px 10px;border-radius:999px;background:var(--glass);font-weight:600;text-transform:capitalize}
+    .stat{display:flex;justify-content:space-between;margin:4px 0}
+    pre{white-space:pre-wrap;background:#0b1220;color:#e6eef8;padding:12px;border-radius:8px;overflow:auto}
+    .loading{display:inline-block;width:16px;height:16px;border-radius:50%;border:3px solid rgba(0,0,0,0.08);border-top-color:var(--accent);animation:spin .9s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    @media(max-width:680px){header{flex-direction:column;align-items:flex-start}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Simple PokeAPI Explorer</h1>
+        <div class="muted">Source: https://pokeapi.co/api/v2/</div>
+      </div>
+      <div class="muted">No auth required • CORS enabled</div>
+    </header>
+
+    <div class="controls">
+      <input id="searchInput" placeholder="Search by name or id (e.g. pikachu or 25)" />
+      <button id="searchBtn">Search</button>
+      <button id="resetBtn" title="Reload page">Reset</button>
+      <div style="flex:1"></div>
+      <div id="status" class="muted">Status: idle</div>
+    </div>
+
+    <div>
+      <strong>Pokémon List (paged)</strong>
+      <div class="pager">
+        <button id="prevBtn" disabled>&larr; Prev</button>
+        <div id="pageInfo" class="muted">Page: 1</div>
+        <button id="nextBtn">Next &rarr;</button>
+      </div>
+    </div>
+
+    <div id="grid" class="grid" aria-live="polite"></div>
+
+    <div id="details"></div>
+  </div>
+
+  <script>
+    // Config
+    const API_ROOT = 'https://pokeapi.co/api/v2';
+    const PAGE_LIMIT = 24; // items per page
+
+    // UI refs
+    const gridEl = document.getElementById('grid');
+    const detailsEl = document.getElementById('details');
+    const statusEl = document.getElementById('status');
+    const searchInput = document.getElementById('searchInput');
+    const searchBtn = document.getElementById('searchBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    const pageInfo = document.getElementById('pageInfo');
+
+    // State
+    let offset = 0;
+    let totalCount = null;
+
+    function setStatus(text, busy=false){
+      statusEl.textContent = 'Status: ' + text;
+      statusEl.style.opacity = busy ? '1' : '0.9';
+      // show spinner if busy
+      if(busy){
+        if(!document.getElementById('spinner')){
+          const s = document.createElement('span'); s.id='spinner'; s.className='loading'; s.style.marginLeft='8px';
+          statusEl.appendChild(s);
+        }
+      } else {
+        const s = document.getElementById('spinner'); if(s) s.remove();
+      }
+    }
+
+    // Helper: fetch JSON with error handling
+    async function fetchJson(url){
+      const res = await fetch(url);
+      if(!res.ok) throw new Error(res.status + ' ' + res.statusText);
+      return res.json();
+    }
+
+    // Load paged list of pokemon
+    async function loadList(){
+      setStatus('loading list...', true);
+      detailsEl.innerHTML = '';
+      gridEl.innerHTML = '';
+      try {
+        const url = `${API_ROOT}/pokemon?offset=${offset}&limit=${PAGE_LIMIT}`;
+        const json = await fetchJson(url);
+        totalCount = json.count;
+        pageInfo.textContent = `Page: ${Math.floor(offset / PAGE_LIMIT) + 1} • Total: ${totalCount}`;
+        prevBtn.disabled = offset <= 0;
+        nextBtn.disabled = offset + PAGE_LIMIT >= totalCount;
+        // json.results is array of { name, url }
+        // Render cards (we'll fetch each pokemon's detail for sprite & types)
+        const promises = json.results.map(r => fetchJson(r.url).catch(e => ({error:true, name:r.name})));
+        const details = await Promise.all(promises);
+        renderGrid(details);
+        setStatus('list loaded');
+      } catch (err) {
+        console.error(err);
+        setStatus('error: ' + err.message);
+        gridEl.innerHTML = `<div class="muted">Failed to load list: ${err.message}</div>`;
+      } finally {
+        setStatus('idle', false);
+      }
+    }
+
+    function renderGrid(items){
+      gridEl.innerHTML = '';
+      items.forEach(p => {
+        if(p.error){
+          const card = document.createElement('div'); card.className='card';
+          card.innerHTML = `<div class="card"><div class="name">${p.name}</div><div class="muted">Error loading</div></div>`;
+          gridEl.appendChild(card);
+          return;
+        }
+        const card = document.createElement('div');
+        card.className = 'card';
+        const img = p.sprites?.other?.["official-artwork"]?.front_default || p.sprites?.front_default || '';
+        card.innerHTML = `
+          <img src="${img}" alt="${p.name}" loading="lazy" onerror="this.style.opacity=.3">
+          <div class="name">${p.name}</div>
+          <div class="meta">#${p.id} • ${p.types.map(t => t.type.name).join(', ')}</div>
+          <button data-name="${p.name}">Details</button>
+        `;
+        card.querySelector('button').addEventListener('click', () => showPokemon(p.name));
+        gridEl.appendChild(card);
+      });
+    }
+
+    // Show details for a pokemon (by name or id)
+    async function showPokemon(query){
+      setStatus('loading ' + query + '...', true);
+      detailsEl.innerHTML = '';
+      try {
+        const json = await fetchJson(`${API_ROOT}/pokemon/${encodeURIComponent(query.toString().toLowerCase())}`);
+        displayPokemonDetails(json);
+        setStatus('loaded ' + json.name);
+      } catch (err) {
+        console.error(err);
+        setStatus('error: ' + err.message);
+        detailsEl.innerHTML = `<div class="muted">Failed to load details: ${err.message}</div>`;
+      } finally {
+        setStatus('idle', false);
+      }
+    }
+
+    function displayPokemonDetails(p){
+      const img = p.sprites?.other?.["official-artwork"]?.front_default || p.sprites.front_default || '';
+      const typesHtml = p.types.map(t => `<span class="chip">${t.type.name}</span>`).join(' ');
+      const abilitiesHtml = p.abilities.map(a => `<div>${a.ability.name}${a.is_hidden ? ' (hidden)':''}</div>`).join('');
+      const statsHtml = p.stats.map(s => `<div class="stat"><div class="muted">${s.stat.name}</div><div>${s.base_stat}</div></div>`).join('');
+      const html = `
+        <div style="display:flex;gap:16px;flex-wrap:wrap">
+          <div>
+            <img src="${img}" alt="${p.name}" style="width:220px;height:220px;object-fit:contain;background:white;border-radius:12px;padding:8px">
+          </div>
+          <div style="flex:1;min-width:240px">
+            <h2 style="text-transform:capitalize;margin:0">${p.name} <small class="muted">#${p.id}</small></h2>
+            <div style="margin:8px 0">${typesHtml}</div>
+            <div style="margin-top:8px"><strong>Abilities</strong><div>${abilitiesHtml}</div></div>
+            <div style="margin-top:8px"><strong>Base Stats</strong>${statsHtml}</div>
+            <div style="margin-top:8px"><strong>Height:</strong> ${p.height} • <strong>Weight:</strong> ${p.weight}</div>
+          </div>
+        </div>
+        <h3 style="margin-top:12px">Raw JSON</h3>
+        <pre>${escapeHtml(JSON.stringify(p, null, 2))}</pre>
+      `;
+      detailsEl.innerHTML = html;
+      window.scrollTo({top: detailsEl.offsetTop-12, behavior:'smooth'});
+    }
+
+    // Escape helper for pre display
+    function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+    // Events
+    searchBtn.addEventListener('click', ()=> {
+      const q = searchInput.value.trim();
+      if(!q){ alert('Type a pokemon name or id'); return; }
+      showPokemon(q);
+    });
+    searchInput.addEventListener('keydown', (e)=> { if(e.key==='Enter') searchBtn.click(); });
+    resetBtn.addEventListener('click', ()=> { offset=0; loadList(); searchInput.value=''; detailsEl.innerHTML=''; });
+
+    prevBtn.addEventListener('click', ()=> {
+      if(offset<=0) return;
+      offset = Math.max(0, offset - PAGE_LIMIT);
+      loadList();
+    });
+    nextBtn.addEventListener('click', ()=> {
+      if(totalCount !== null && offset + PAGE_LIMIT >= totalCount) return;
+      offset += PAGE_LIMIT;
+      loadList();
+    });
+
+    // Initial load
+    loadList();
+  </script>
+</body>
+</html>
